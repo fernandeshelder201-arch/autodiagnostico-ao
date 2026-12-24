@@ -1,0 +1,750 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Criar projeto completo
+        run: |
+          mkdir -p app/src/main/java/com/autodiagnostico/ao
+          mkdir -p app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "AutoDiagnosticoAO"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.20' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.autodiagnostico.ao'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.autodiagnostico.ao"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes {
+                  release { minifyEnabled false }
+                  debug { minifyEnabled false }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.core:core-ktx:1.13.1'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+              <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
+              <application
+                  android:allowBackup="true"
+                  android:label="AutoDiagnóstico AO"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/autodiagnostico/ao/MainActivity.kt <<'EOF'
+          package com.autodiagnostico.ao
+
+          import android.Manifest
+          import android.bluetooth.BluetoothAdapter
+          import android.bluetooth.BluetoothDevice
+          import android.bluetooth.BluetoothSocket
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.*
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.*
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.app.ActivityCompat
+          import java.io.BufferedReader
+          import java.io.InputStreamReader
+          import java.io.OutputStream
+          import java.text.SimpleDateFormat
+          import java.util.*
+          import kotlin.concurrent.thread
+
+          class MainActivity : AppCompatActivity() {
+              private var socket: BluetoothSocket? = null
+              private var input: BufferedReader? = null
+              private var output: OutputStream? = null
+              @Volatile private var ligado = false
+              @Volatile private var aLerPainel = false
+              private var ultimoRelatorio = ""
+              private lateinit var txtEstado: TextView
+              private lateinit var txtRpm: TextView
+              private lateinit var txtVelocidade: TextView
+              private lateinit var txtTemperatura: TextView
+              private lateinit var txtBateria: TextView
+              private lateinit var txtCarga: TextView
+              private lateinit var txtAcelerador: TextView
+              private lateinit var txtAviso: TextView
+              private lateinit var txtErros: TextView
+              private lateinit var txtSaude: TextView
+              private lateinit var txtConsumo: TextView
+              private lateinit var txtManutencao: TextView
+              private lateinit var campoKm: EditText
+              private val fundo = Color.rgb(4, 18, 38)
+              private val cartao = Color.rgb(10, 35, 66)
+              private val azul = Color.rgb(0, 145, 255)
+              private val azulBotao = Color.rgb(0, 105, 210)
+              private val textoClaro = Color.WHITE
+              private val textoSuave = Color.rgb(170, 200, 230)
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  mostrarAbertura()
+                  Handler(Looper.getMainLooper()).postDelayed({ mostrarApp() }, 2200)
+                  pedirPermissoes()
+              }
+
+              private fun mostrarAbertura() {
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(fundo)
+                      setPadding(48, 48, 48, 48)
+                  }
+                  layout.addView(LogoView(this).apply { layoutParams = LinearLayout.LayoutParams(420, 420) })
+                  layout.addView(espaco(36))
+                  layout.addView(texto("AutoDiagnóstico AO", 32f, textoClaro, true, Gravity.CENTER))
+                  layout.addView(espaco(12))
+                  layout.addView(texto("Diagnóstico universal OBD2", 18f, textoSuave, false, Gravity.CENTER))
+                  layout.addView(espaco(28))
+                  layout.addView(texto("A iniciar...", 16f, azul, true, Gravity.CENTER))
+                  setContentView(layout)
+              }
+
+              private fun mostrarApp() {
+                  val scroll = ScrollView(this).apply { setBackgroundColor(fundo) }
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(36, 36, 36, 36)
+                      setBackgroundColor(fundo)
+                  }
+                  scroll.addView(layout)
+                  setContentView(scroll)
+
+                  val topo = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  topo.addView(LogoView(this).apply { layoutParams = LinearLayout.LayoutParams(110, 110) })
+                  val titulos = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(24, 0, 0, 0)
+                  }
+                  titulos.addView(texto("AutoDiagnóstico AO", 25f, textoClaro, true, Gravity.LEFT))
+                  titulos.addView(texto("Diagnóstico universal OBD2", 15f, textoSuave, false, Gravity.LEFT))
+                  topo.addView(titulos)
+                  layout.addView(topo)
+                  layout.addView(espaco(24))
+
+                  txtEstado = texto("Desligado", 16f, textoClaro, true, Gravity.CENTER).apply {
+                      background = fundoArredondado(Color.rgb(120, 35, 35), 40)
+                      setPadding(24, 14, 24, 14)
+                  }
+                  layout.addView(txtEstado)
+                  layout.addView(espaco(24))
+
+                  val cartaoCarro = cartaoVertical()
+                  cartaoCarro.addView(texto("O MEU CARRO", 15f, azul, true, Gravity.CENTER))
+                  val spinner = Spinner(this)
+                  val carros = arrayOf("Hyundai i10", "Hyundai Accent", "Hyundai Tucson", "Kia Picanto", "Kia Rio", "Toyota Corolla", "Toyota Hilux", "Suzuki Swift", "Suzuki Jimny", "Mitsubishi Pajero", "Nissan Patrol", "Outro carro OBD2")
+                  spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, carros)
+                  cartaoCarro.addView(espaco(16))
+                  cartaoCarro.addView(spinner)
+                  campoKm = EditText(this).apply {
+                      hint = "Quilómetros atuais. Exemplo: 125000"
+                      inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                      setTextColor(textoClaro)
+                      setHintTextColor(textoSuave)
+                  }
+                  cartaoCarro.addView(campoKm)
+                  cartaoCarro.addView(botao("GUARDAR CARRO") {
+                      val km = campoKm.text.toString().toIntOrNull() ?: 0
+                      atualizarManutencao(km)
+                      txtErros.text = "Carro guardado: " + spinner.selectedItem.toString() +
+                          if (km > 0) "\nQuilómetros: $km km" else ""
+                  })
+                  layout.addView(cartaoCarro)
+                  layout.addView(espaco(20))
+
+                  val painel = cartaoVertical()
+                  painel.addView(texto("PAINEL AO VIVO", 15f, azul, true, Gravity.CENTER))
+                  val linhaPrincipal = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  val blocoRpm = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  }
+                  txtRpm = texto("0", 54f, textoClaro, true, Gravity.CENTER)
+                  blocoRpm.addView(txtRpm)
+                  blocoRpm.addView(texto("RPM", 16f, textoSuave, true, Gravity.CENTER))
+                  val blocoVel = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  }
+                  txtVelocidade = texto("0", 54f, textoClaro, true, Gravity.CENTER)
+                  blocoVel.addView(txtVelocidade)
+                  blocoVel.addView(texto("KM/H", 16f, textoSuave, true, Gravity.CENTER))
+                  linhaPrincipal.addView(blocoRpm)
+                  linhaPrincipal.addView(blocoVel)
+                  painel.addView(linhaPrincipal)
+                  layout.addView(painel)
+                  layout.addView(espaco(20))
+
+                  val linha1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  txtTemperatura = texto("-- °C", 28f, textoClaro, true, Gravity.CENTER)
+                  txtBateria = texto("-- V", 28f, textoClaro, true, Gravity.CENTER)
+                  linha1.addView(cartaoInfo("TEMPERATURA DO MOTOR", txtTemperatura))
+                  linha1.addView(espacoHorizontal(16))
+                  linha1.addView(cartaoInfo("BATERIA", txtBateria))
+                  layout.addView(linha1)
+                  layout.addView(espaco(16))
+
+                  val linha2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                  txtCarga = texto("-- %", 28f, textoClaro, true, Gravity.CENTER)
+                  txtAcelerador = texto("-- %", 28f, textoClaro, true, Gravity.CENTER)
+                  linha2.addView(cartaoInfo("CARGA DO MOTOR", txtCarga))
+                  linha2.addView(espacoHorizontal(16))
+                  linha2.addView(cartaoInfo("ACELERADOR", txtAcelerador))
+                  layout.addView(linha2)
+                  layout.addView(espaco(20))
+
+                  val cartaoSaude = cartaoVertical()
+                  cartaoSaude.addView(texto("SAÚDE DO CARRO", 15f, azul, true, Gravity.CENTER))
+                  txtSaude = texto("Ainda não testado", 22f, textoClaro, true, Gravity.CENTER)
+                  cartaoSaude.addView(espaco(14))
+                  cartaoSaude.addView(txtSaude)
+                  layout.addView(cartaoSaude)
+                  layout.addView(espaco(20))
+
+                  val cartaoConsumo = cartaoVertical()
+                  cartaoConsumo.addView(texto("CONSUMO E CUSTO DA VIAGEM", 15f, azul, true, Gravity.CENTER))
+                  txtConsumo = texto("Inicia o painel ao vivo para calcular.", 18f, textoClaro, false, Gravity.CENTER)
+                  cartaoConsumo.addView(espaco(14))
+                  cartaoConsumo.addView(txtConsumo)
+                  layout.addView(cartaoConsumo)
+                  layout.addView(espaco(20))
+
+                  val cartaoManutencao = cartaoVertical()
+                  cartaoManutencao.addView(texto("MANUTENÇÃO", 15f, azul, true, Gravity.CENTER))
+                  txtManutencao = texto("Guarda os quilómetros do carro para ver os próximos serviços.", 17f, textoClaro, false, Gravity.LEFT)
+                  cartaoManutencao.addView(espaco(14))
+                  cartaoManutencao.addView(txtManutencao)
+                  layout.addView(cartaoManutencao)
+                  layout.addView(espaco(20))
+
+                  val cartaoLuzes = cartaoVertical()
+                  cartaoLuzes.addView(texto("LUZES DO PAINEL", 15f, azul, true, Gravity.CENTER))
+                  cartaoLuzes.addView(botao("LUZ DO MOTOR") { explicarLuz("motor") })
+                  cartaoLuzes.addView(botao("LUZ DO ÓLEO") { explicarLuz("oleo") })
+                  cartaoLuzes.addView(botao("LUZ DA BATERIA") { explicarLuz("bateria") })
+                  cartaoLuzes.addView(botao("LUZ DO ABS") { explicarLuz("abs") })
+                  layout.addView(cartaoLuzes)
+
+                  txtAviso = texto("", 17f, Color.rgb(255, 90, 90), true, Gravity.CENTER)
+                  layout.addView(espaco(16))
+                  layout.addView(txtAviso)
+
+                  layout.addView(botao("LIGAR AO ADAPTADOR ELM327") { escolherAdaptador() })
+                  layout.addView(botao("INICIAR PAINEL AO VIVO") { iniciarPainel() })
+                  layout.addView(botao("VERIFICAR AVARIAS") { lerAvarias() })
+                  layout.addView(botao("TESTE DE SAÚDE RÁPIDO") { testeSaude() })
+                  layout.addView(botao("APAGAR LUZ DO MOTOR") { confirmarApagar() })
+                  layout.addView(botao("PARTILHAR RELATÓRIO") { partilhar() })
+                  layout.addView(botao("HISTÓRICO") { mostrarHistorico() })
+
+                  val cartaoErros = cartaoVertical()
+                  cartaoErros.addView(texto("RESULTADO DO DIAGNÓSTICO", 15f, azul, true, Gravity.LEFT))
+                  txtErros = texto("Ainda não foi feita nenhuma verificação.", 18f, textoClaro, false, Gravity.LEFT)
+                  cartaoErros.addView(espaco(14))
+                  cartaoErros.addView(txtErros)
+                  layout.addView(espaco(24))
+                  layout.addView(cartaoErros)
+              }
+
+              private fun cartaoVertical(): LinearLayout {
+                  return LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      background = fundoArredondado(cartao, 32)
+                      setPadding(32, 32, 32, 32)
+                  }
+              }
+
+              private fun atualizarManutencao(km: Int) {
+                  if (km <= 0) return
+                  val oleo = ((km / 5000) + 1) * 5000
+                  val filtro = ((km / 10000) + 1) * 10000
+                  val velas = ((km / 30000) + 1) * 30000
+                  txtManutencao.text = "Óleo do motor: próximo serviço aos $oleo km\n" +
+                      "Filtro de ar: verificar aos $filtro km\n" +
+                      "Velas de ignição: verificar aos $velas km\n" +
+                      "Travões e pneus: verificar todos os meses."
+              }
+
+              private fun explicarLuz(tipo: String) {
+                  txtErros.text = when (tipo) {
+                      "motor" -> "LUZ DO MOTOR\nA centralina detetou uma avaria no motor ou nas emissões.\nSe estiver fixa, faz diagnóstico. Se estiver a piscar, reduz a velocidade e procura oficina."
+                      "oleo" -> "LUZ DO ÓLEO\nPressão de óleo baixa.\nPara o carro em segurança e desliga o motor. Verifica o nível do óleo."
+                      "bateria" -> "LUZ DA BATERIA\nO alternador não está a carregar.\nVerifica correia, alternador e terminais da bateria."
+                      else -> "LUZ DO ABS\nAvaria no sistema antibloqueio dos travões.\nO travão normal continua a funcionar, mas sem ajuda do ABS."
+                  }
+              }
+
+              private fun texto(valor: String, tamanho: Float, cor: Int, negrito: Boolean, gravidade: Int): TextView {
+                  return TextView(this).apply {
+                      text = valor
+                      textSize = tamanho
+                      setTextColor(cor)
+                      gravity = gravidade
+                      if (negrito) setTypeface(typeface, Typeface.BOLD)
+                  }
+              }
+
+              private fun fundoArredondado(cor: Int, raio: Int): GradientDrawable {
+                  return GradientDrawable().apply { setColor(cor); cornerRadius = raio.toFloat() }
+              }
+
+              private fun cartaoInfo(titulo: String, valor: TextView): LinearLayout {
+                  return LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      background = fundoArredondado(cartao, 32)
+                      setPadding(24, 28, 24, 28)
+                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                      addView(texto(titulo, 13f, textoSuave, true, Gravity.CENTER))
+                      addView(espaco(10))
+                      addView(valor)
+                  }
+              }
+
+              private fun botao(valor: String, acao: () -> Unit): Button {
+                  return Button(this).apply {
+                      text = valor
+                      textSize = 17f
+                      setTextColor(Color.WHITE)
+                      setTypeface(typeface, Typeface.BOLD)
+                      background = fundoArredondado(azulBotao, 28)
+                      setPadding(24, 28, 24, 28)
+                      val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                      params.setMargins(0, 10, 0, 10)
+                      layoutParams = params
+                      setOnClickListener { acao() }
+                  }
+              }
+
+              private fun espaco(altura: Int): View {
+                  return View(this).apply { layoutParams = LinearLayout.LayoutParams(1, altura) }
+              }
+
+              private fun espacoHorizontal(largura: Int): View {
+                  return View(this).apply { layoutParams = LinearLayout.LayoutParams(largura, 1) }
+              }
+
+              private fun pedirPermissoes() {
+                  if (Build.VERSION.SDK_INT >= 31) {
+                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN), 1)
+                  }
+              }
+
+              private fun escolherAdaptador() {
+                  val adapter = BluetoothAdapter.getDefaultAdapter()
+                  if (adapter == null) { toast("Este telemóvel não tem Bluetooth"); return }
+                  if (!adapter.isEnabled) { toast("Liga o Bluetooth primeiro"); return }
+                  val dispositivos = adapter.bondedDevices.toList()
+                  if (dispositivos.isEmpty()) {
+                      toast("Emparelha primeiro o ELM327 nas definições Bluetooth. PIN 1234 ou 0000")
+                      return
+                  }
+                  val nomes = dispositivos.map { it.name ?: it.address }.toTypedArray()
+                  AlertDialog.Builder(this).setTitle("Escolhe o adaptador")
+                      .setItems(nomes) { _, i -> ligar(dispositivos[i]) }.show()
+              }
+
+              private fun ligar(device: BluetoothDevice) {
+                  txtEstado.text = "A ligar a " + device.name
+                  txtEstado.background = fundoArredondado(Color.rgb(160, 110, 0), 40)
+                  thread {
+                      try {
+                          val uuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+                          socket = device.createRfcommSocketToServiceRecord(uuid)
+                          socket?.connect()
+                          input = BufferedReader(InputStreamReader(socket!!.inputStream))
+                          output = socket!!.outputStream
+                          ligado = true
+                          enviar("ATZ"); Thread.sleep(1000)
+                          enviar("ATE0"); enviar("ATL0"); enviar("ATS0")
+                          enviar("ATSP0"); enviar("0100")
+                          runOnUiThread {
+                              txtEstado.text = "Ligado a " + device.name
+                              txtEstado.background = fundoArredondado(Color.rgb(0, 130, 70), 40)
+                          }
+                      } catch (e: Exception) {
+                          ligado = false
+                          runOnUiThread {
+                              txtEstado.text = "Falha na ligação"
+                              txtEstado.background = fundoArredondado(Color.rgb(120, 35, 35), 40)
+                              toast(e.message ?: "Erro de ligação")
+                          }
+                      }
+                  }
+              }
+
+              @Synchronized
+              private fun enviar(comando: String): String {
+                  if (!ligado) return ""
+                  return try {
+                      output?.write((comando + "\r").toByteArray())
+                      output?.flush()
+                      val sb = StringBuilder()
+                      val inicio = System.currentTimeMillis()
+                      while (System.currentTimeMillis() - inicio < 3000) {
+                          if (input?.ready() == true) {
+                              val c = input!!.read().toChar()
+                              if (c == '>') break
+                              sb.append(c)
+                          } else Thread.sleep(20)
+                      }
+                      sb.toString().replace("\r", " ").replace("\n", " ").trim()
+                  } catch (e: Exception) { "" }
+              }
+
+              private fun bytes(resposta: String, pid: String): List<Int> {
+                  val limpo = resposta.replace(" ", "").uppercase()
+                  val marcador = "41" + pid
+                  val i = limpo.indexOf(marcador)
+                  if (i < 0) return emptyList()
+                  return limpo.substring(i + marcador.length).chunked(2).mapNotNull { it.toIntOrNull(16) }
+              }
+
+              private fun iniciarPainel() {
+                  if (!ligado) { toast("Liga primeiro ao adaptador"); return }
+                  if (aLerPainel) { aLerPainel = false; toast("Painel parado"); return }
+                  aLerPainel = true
+                  thread {
+                      while (aLerPainel && ligado) {
+                          val rpmB = bytes(enviar("010C"), "0C")
+                          val rpm = if (rpmB.size >= 2) ((rpmB[0] * 256) + rpmB[1]) / 4 else 0
+                          val velB = bytes(enviar("010D"), "0D")
+                          val velocidade = if (velB.isNotEmpty()) velB[0] else 0
+                          val tempB = bytes(enviar("0105"), "05")
+                          val temperatura = if (tempB.isNotEmpty()) tempB[0] - 40 else 0
+                          val cargaB = bytes(enviar("0104"), "04")
+                          val carga = if (cargaB.isNotEmpty()) cargaB[0] * 100 / 255 else 0
+                          val acelB = bytes(enviar("0111"), "11")
+                          val acelerador = if (acelB.isNotEmpty()) acelB[0] * 100 / 255 else 0
+                          val bateria = enviar("ATRV").ifEmpty { "-- V" }
+                          val mafB = bytes(enviar("0110"), "10")
+                          val maf = if (mafB.size >= 2) ((mafB[0] * 256) + mafB[1]) / 100.0 else 0.0
+                          val consumo = if (velocidade > 0 && maf > 0) (maf * 3600 / 14.7 / 740) / velocidade * 100 else 0.0
+                          runOnUiThread {
+                              txtRpm.text = rpm.toString()
+                              txtVelocidade.text = velocidade.toString()
+                              txtTemperatura.text = "$temperatura °C"
+                              txtBateria.text = bateria
+                              txtCarga.text = "$carga %"
+                              txtAcelerador.text = "$acelerador %"
+                              txtConsumo.text = if (consumo > 0) {
+                                  val custo = (consumo * 300).toInt()
+                                  "Consumo estimado: " + String.format("%.1f", consumo) + " L/100km\nCusto aproximado: $custo Kz por 100 km"
+                              } else {
+                                  "Consumo aparece quando o carro estiver em andamento."
+                              }
+                              txtAviso.text = when {
+                                  temperatura >= 105 -> "PERIGO: Motor a aquecer demais. Para o carro."
+                                  temperatura >= 98 -> "ATENÇÃO: Temperatura do motor alta."
+                                  else -> ""
+                              }
+                          }
+                          Thread.sleep(800)
+                      }
+                  }
+              }
+
+              private fun lerAvarias() {
+                  if (!ligado) { toast("Liga primeiro ao adaptador"); return }
+                  txtErros.text = "A verificar avarias..."
+                  thread {
+                      val codigos = descodificarDTC(enviar("03"))
+                      val resultado = if (codigos.isEmpty()) {
+                          "Nenhuma avaria do motor foi encontrada."
+                      } else {
+                          codigos.joinToString("\n\n") { codigo ->
+                              val info = BaseErros.explicar(codigo)
+                              "$codigo - " + info.titulo + "\nGravidade: " + info.gravidade +
+                              "\nCausas prováveis: " + info.causas +
+                              "\nVerificar primeiro: " + info.verificar +
+                              "\nPode andar: " + info.podeAndar
+                          }
+                      }
+                      ultimoRelatorio = "AutoDiagnóstico AO\nData: " + dataAtual() + "\n\n" + resultado
+                      guardarHistorico(ultimoRelatorio)
+                      runOnUiThread { txtErros.text = resultado }
+                  }
+              }
+
+              private fun descodificarDTC(resposta: String): List<String> {
+                  val limpo = resposta.replace(" ", "").uppercase()
+                  val i = limpo.indexOf("43")
+                  if (i < 0) return emptyList()
+                  var dados = limpo.substring(i + 2)
+                  if (dados.length % 4 != 0 && dados.length > 2) dados = dados.substring(2)
+                  val lista = mutableListOf<String>()
+                  var p = 0
+                  while (p + 4 <= dados.length) {
+                      val hex = dados.substring(p, p + 4); p += 4
+                      if (hex == "0000") continue
+                      val primeiro = hex[0].digitToInt(16)
+                      val letra = when (primeiro shr 2) { 0 -> "P"; 1 -> "C"; 2 -> "B"; else -> "U" }
+                      val codigo = letra + (primeiro and 3).toString() + hex.substring(1)
+                      if (!lista.contains(codigo)) lista.add(codigo)
+                  }
+                  return lista
+              }
+
+              private fun testeSaude() {
+                  if (!ligado) { toast("Liga primeiro ao adaptador"); return }
+                  thread {
+                      val bateria = enviar("ATRV")
+                      val tempB = bytes(enviar("0105"), "05")
+                      val temperatura = if (tempB.isNotEmpty()) tempB[0] - 40 else 0
+                      val rpmB = bytes(enviar("010C"), "0C")
+                      val rpm = if (rpmB.size >= 2) ((rpmB[0] * 256) + rpmB[1]) / 4 else 0
+                      var nota = 100
+                      if (temperatura >= 105) nota -= 45 else if (temperatura >= 98) nota -= 20
+                      if (rpm == 0) nota -= 25 else if (rpm !in 600..1000) nota -= 15
+                      val resultado = "Saúde do carro: $nota%\nBateria: $bateria\nTemperatura do motor: $temperatura °C\nRalenti: $rpm rpm"
+                      runOnUiThread {
+                          txtSaude.text = "$nota% - " + if (nota >= 90) "Muito bom" else if (nota >= 75) "Bom" else "Atenção"
+                          txtErros.text = resultado
+                      }
+                  }
+              }
+
+              private fun confirmarApagar() {
+                  AlertDialog.Builder(this)
+                      .setTitle("Apagar luz do motor")
+                      .setMessage("Apagar não conserta a avaria. Se o problema continuar, a luz volta. Queres apagar mesmo?")
+                      .setPositiveButton("Apagar") { _, _ ->
+                          thread {
+                              enviar("04")
+                              runOnUiThread { toast("Códigos apagados. Desliga e liga a ignição.") }
+                          }
+                      }
+                      .setNegativeButton("Cancelar", null)
+                      .show()
+              }
+
+              private fun guardarHistorico(textoHistorico: String) {
+                  val prefs = getSharedPreferences("historico", MODE_PRIVATE)
+                  val antigo = prefs.getString("lista", "") ?: ""
+                  prefs.edit().putString("lista", textoHistorico + "\n---\n" + antigo).apply()
+              }
+
+              private fun mostrarHistorico() {
+                  val textoHistorico = getSharedPreferences("historico", MODE_PRIVATE)
+                      .getString("lista", "Sem histórico ainda.") ?: "Sem histórico ainda."
+                  AlertDialog.Builder(this).setTitle("Histórico").setMessage(textoHistorico)
+                      .setPositiveButton("Fechar", null).show()
+              }
+
+              private fun partilhar() {
+                  if (ultimoRelatorio.isEmpty()) { toast("Faz primeiro a verificação de avarias"); return }
+                  val intent = Intent(Intent.ACTION_SEND).apply {
+                      type = "text/plain"
+                      putExtra(Intent.EXTRA_TEXT, ultimoRelatorio)
+                  }
+                  startActivity(Intent.createChooser(intent, "Partilhar relatório"))
+              }
+
+              private fun dataAtual(): String {
+                  return SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("pt")).format(Date())
+              }
+
+              private fun toast(mensagem: String) {
+                  Toast.makeText(this, mensagem, Toast.LENGTH_LONG).show()
+              }
+
+              override fun onDestroy() {
+                  aLerPainel = false
+                  ligado = false
+                  try { socket?.close() } catch (e: Exception) {}
+                  super.onDestroy()
+              }
+          }
+
+          class LogoView(context: Context) : View(context) {
+              override fun onDraw(canvas: Canvas) {
+                  super.onDraw(canvas)
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val centroX = w / 2f
+                  val centroY = h / 2f
+                  val raio = minOf(w, h) / 2f - 8f
+                  val fundoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.rgb(10, 35, 66)
+                      style = Paint.Style.FILL
+                  }
+                  canvas.drawRoundRect(RectF(4f, 4f, w - 4f, h - 4f), raio * 0.35f, raio * 0.35f, fundoPaint)
+                  val aroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.rgb(0, 145, 255)
+                      style = Paint.Style.STROKE
+                      strokeWidth = raio * 0.07f
+                      strokeCap = Paint.Cap.ROUND
+                  }
+                  val aro = RectF(centroX - raio * 0.72f, centroY - raio * 0.78f, centroX + raio * 0.72f, centroY + raio * 0.66f)
+                  canvas.drawArc(aro, 150f, 240f, false, aroPaint)
+                  val ponteiroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.rgb(0, 200, 255)
+                      style = Paint.Style.STROKE
+                      strokeWidth = raio * 0.06f
+                      strokeCap = Paint.Cap.ROUND
+                  }
+                  canvas.drawLine(centroX, centroY - raio * 0.08f, centroX + raio * 0.42f, centroY - raio * 0.48f, ponteiroPaint)
+                  val centroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.WHITE
+                      style = Paint.Style.FILL
+                  }
+                  canvas.drawCircle(centroX, centroY - raio * 0.08f, raio * 0.09f, centroPaint)
+                  val carroPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.WHITE
+                      style = Paint.Style.FILL
+                  }
+                  val carro = Path().apply {
+                      moveTo(centroX - raio * 0.58f, centroY + raio * 0.42f)
+                      lineTo(centroX - raio * 0.42f, centroY + raio * 0.16f)
+                      lineTo(centroX - raio * 0.18f, centroY + raio * 0.08f)
+                      lineTo(centroX + raio * 0.24f, centroY + raio * 0.08f)
+                      lineTo(centroX + raio * 0.48f, centroY + raio * 0.22f)
+                      lineTo(centroX + raio * 0.60f, centroY + raio * 0.42f)
+                      lineTo(centroX + raio * 0.52f, centroY + raio * 0.52f)
+                      lineTo(centroX - raio * 0.50f, centroY + raio * 0.52f)
+                      close()
+                  }
+                  canvas.drawPath(carro, carroPaint)
+                  val rodaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.rgb(4, 18, 38)
+                      style = Paint.Style.FILL
+                  }
+                  canvas.drawCircle(centroX - raio * 0.34f, centroY + raio * 0.52f, raio * 0.11f, rodaPaint)
+                  canvas.drawCircle(centroX + raio * 0.36f, centroY + raio * 0.52f, raio * 0.11f, rodaPaint)
+              }
+          }
+
+          data class InfoErro(
+              val titulo: String,
+              val gravidade: String,
+              val causas: String,
+              val verificar: String,
+              val podeAndar: String
+          )
+
+          object BaseErros {
+              private val mapa = mapOf(
+                  "P0300" to InfoErro("Falhas de ignição aleatórias", "Alta", "Velas, bobinas, injetores ou entrada de ar falsa", "Velas e bobinas", "Evitar andar. Pode danificar o catalisador."),
+                  "P0301" to InfoErro("Falha de ignição no cilindro 1", "Alta", "Vela, bobina ou injetor do cilindro 1", "Vela e bobina do cilindro 1", "Apenas até à oficina, devagar."),
+                  "P0302" to InfoErro("Falha de ignição no cilindro 2", "Alta", "Vela, bobina ou injetor do cilindro 2", "Vela e bobina do cilindro 2", "Apenas até à oficina, devagar."),
+                  "P0303" to InfoErro("Falha de ignição no cilindro 3", "Alta", "Vela, bobina ou injetor do cilindro 3", "Vela e bobina do cilindro 3", "Apenas até à oficina, devagar."),
+                  "P0304" to InfoErro("Falha de ignição no cilindro 4", "Alta", "Vela, bobina ou injetor do cilindro 4", "Vela e bobina do cilindro 4", "Apenas até à oficina, devagar."),
+                  "P0171" to InfoErro("Mistura pobre", "Média", "Entrada de ar falsa, sensor MAF sujo ou bomba de gasolina fraca", "Mangueiras de ar e sensor MAF", "Pode andar, mas perde força e gasta mais."),
+                  "P0172" to InfoErro("Mistura rica", "Média", "Injetor a pingar, sensor MAF ou pressão de gasolina alta", "Filtro de ar e injetores", "Pode andar pouco. Gasta muita gasolina."),
+                  "P0420" to InfoErro("Catalisador fraco", "Média", "Catalisador cansado ou sonda lambda", "Sondas lambda antes de trocar o catalisador", "Pode andar, mas reprova nos gases."),
+                  "P0101" to InfoErro("Sensor de massa de ar", "Média", "Sensor MAF sujo ou avariado, filtro de ar entupido", "Limpar o sensor MAF com produto próprio", "Pode andar com perda de força."),
+                  "P0115" to InfoErro("Sensor de temperatura do motor", "Alta", "Sensor avariado ou fio partido", "Sensor de temperatura e ficha", "Cuidado. A ventoinha pode não ligar."),
+                  "P0128" to InfoErro("Motor não aquece o suficiente", "Baixa", "Termostato preso aberto", "Termostato", "Pode andar. Gasta mais gasolina."),
+                  "P0335" to InfoErro("Sensor de rotação da cambota", "Alta", "Sensor ou fio avariado", "Sensor de rotação", "Pode não pegar ou desligar-se em andamento."),
+                  "P0340" to InfoErro("Sensor da árvore de cames", "Alta", "Sensor avariado ou distribuição fora do ponto", "Sensor e correia ou corrente de distribuição", "Pode falhar a pegar."),
+                  "P0505" to InfoErro("Controlo do ralenti", "Média", "Borboleta suja ou válvula de ralenti", "Limpar o corpo de borboleta", "Pode andar com ralenti instável."),
+                  "P0442" to InfoErro("Fuga pequena de vapores de gasolina", "Baixa", "Tampa do depósito mal fechada ou mangueira rachada", "Tampa do depósito", "Pode andar normalmente."),
+                  "P0700" to InfoErro("Problema na caixa automática", "Alta", "A centralina da caixa detetou uma avaria", "Ler códigos específicos da caixa", "Evitar andar até verificar.")
+              )
+
+              fun explicar(codigo: String): InfoErro {
+                  return mapa[codigo] ?: InfoErro(
+                      "Avaria registada pela centralina",
+                      "Média",
+                      "Código genérico ou específico da marca",
+                      "Verificar fichas, fios e o sensor indicado pelo código",
+                      "Andar com cuidado e procurar uma oficina se a luz piscar."
+                  )
+              }
+          }
+          EOF
+
+      - name: Instalar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Instalar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Compilar APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Guardar APK para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoDiagnosticoAO-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
